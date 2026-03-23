@@ -7,3 +7,5 @@
 3. venv\Scripts\activate -> windows
 
 4.pip install -r requirements.txt
+
+Run - uvicorn api.main:app --reload

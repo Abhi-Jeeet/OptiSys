@@ -1,0 +1,90 @@
+OptiSys - Implementation Summary
+Date: 2026-03-23
+
+Overview:
+This repository contains a small system-monitoring project called OptiSys with a Python backend (FastAPI) that collects system stats using psutil, plus a minimal Next.js frontend scaffold for a dashboard. The key implemented pieces are listed below in detail.
+
+1) Backend (Python)
+- Entry point: backend/api/main.py
+  - Implements a FastAPI app.
+  - Starts a background thread at startup that calls update_system_stats() in an infinite loop (1s sleep) to refresh cached system statistics.
+  - Exposes endpoints:
+    - / : simple health/message endpoint (returns {"message": "OptiSys is Running"}).
+    - /system and /system-live : both return cached system stats from get_cached_stats().
+
+- Monitoring module: backend/monitoring/system_monitor.py
+  - Uses psutil and platform.
+  - Implemented functions:
+    - detect_os() / get_os_info() — OS name, release, version.
+    - get_cpu_info() — CPU percent (uses interval=1) and logical core count.
+    - get_memory_info() — total/used in GB and percent.
+    - get_disk_info() — iterates psutil.disk_partitions() and reports usage per mountpoint (handles PermissionError).
+    - get_network_info() — bytes sent/received from psutil.net_io_counters().
+    - get_processes(limit=10) — iterates processes, gathers pid, name, CPU% and memory%, sorts by CPU and returns top N.
+    - get_system_stats() — aggregates os,cpu,memory,disk,processes and includes load_avg on Linux.
+    - update_system_stats() — updates an in-memory SYSTEM_CACHE and timestamp; get_cached_stats() returns that cache.
+
+- Helper scripts: backend/monitoring/live_monitor.py and test_monitor.py
+  - Small scripts that import monitoring functions and print the results in a loop or once — useful for manual testing.
+
+- Dependencies: backend/requirements.txt
+  - fastapi, uvicorn, psutil (used by the backend and monitoring code).
+
+2) Frontend (Next.js scaffold)
+- Location: frontend/dashboard
+- Package manifest: frontend/dashboard/package.json
+  - Project created with create-next-app app router; Next.js, React and React DOM present (versions shown in package.json).
+  - Dev dependencies include tailwindcss, @tailwindcss/postcss, and eslint (project appears scaffolded for Tailwind but CSS file included is minimal).
+
+- Implemented files:
+  - src/app/page.js — starter page with Next/Image and UI instructions.
+  - src/app/layout.js — root layout that imports globals.css and sets up Google fonts.
+  - public/ contains sample svg assets.
+  - README in the frontend explains how to run the Next app.
+
+3) Run / Developer notes
+- Top-level RUN.md: includes steps to create a Python venv in backend, install requirements.txt, and run uvicorn api.main:app --reload.
+- Backend run summary:
+  - cd backend
+  - python -m venv venv
+  - source venv/bin/activate (Linux) or venv\Scripts\activate (Windows)
+  - pip install -r requirements.txt
+  - uvicorn api.main:app --reload
+- Frontend run summary:
+  - cd frontend/dashboard
+  - npm install
+  - npm run dev
+
+4) File list (not exhaustive):
+- backend/api/main.py
+- backend/monitoring/system_monitor.py
+- backend/monitoring/live_monitor.py
+- backend/monitoring/test_monitor.py
+- backend/requirements.txt
+- frontend/dashboard/package.json
+- frontend/dashboard/src/app/layout.js
+- frontend/dashboard/src/app/page.js
+- frontend/dashboard/public/* (svg assets)
+- RUN.md
+- README.md (top-level) — empty
+
+5) What is implemented (summary):
+- Continuous system stats collection running in a background thread in the FastAPI app.
+- Cached in-memory system statistics accessible over HTTP endpoints (/system, /system-live).
+- psutil-backed collectors for CPU, memory, disks, network counters, and top processes.
+- Minimal Next.js frontend scaffold (no API integration from frontend to backend yet).
+
+6) Limitations / missing features (observed):
+- No frontend UI integrated with backend API (frontend is a default scaffold; no requests to /system).
+- No authentication, no persistence (all data is in-memory cache only).
+- No Docker/compose files or deployment automation.
+- Endpoints are minimal; no OpenAPI docs customization (FastAPI still exposes its default docs at /docs unless otherwise disabled).
+- No tests or CI configuration (apart from small manual monitor scripts).
+
+7) Suggestions / next steps (optional):
+- Wire the Next.js frontend to fetch /system-live and render charts/dashboards.
+- Add rate-limiting / access control if exposing to networks.
+- Add lightweight caching / TTL improvements and a configurable polling interval.
+- Add a Dockerfile and docker-compose for quick local setup.
+
+

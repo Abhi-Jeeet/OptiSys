@@ -8,7 +8,7 @@ app = FastAPI()
 def background_monitor():
     while True:
         update_system_stats()
-        time.sleep(1   )
+        time.sleep(1)
 
 
 @app.on_event("startup")

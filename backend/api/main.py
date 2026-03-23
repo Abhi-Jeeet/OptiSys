@@ -1,14 +1,14 @@
 from fastapi import FastAPI
 import threading
 import time
-from monitoring.system_monitor import update_system_stats, get_cached_stats
+from monitoring.system_monitor import update_system_stats, get_cached_stats,get_system_stats
 
 app = FastAPI()
 
 def background_monitor():
     while True:
         update_system_stats()
-        time.sleep(2)
+        time.sleep(1   )
 
 
 @app.on_event("startup")
@@ -21,5 +21,9 @@ def home():
     return {"message" : "OptiSys is Running"}
 
 @app.get("/system")
+def system():
+    return get_cached_stats()
+
+@app.get("/system-live")
 def system():
     return get_cached_stats()

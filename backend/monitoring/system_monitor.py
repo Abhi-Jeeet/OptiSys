@@ -1,14 +1,16 @@
 import psutil
 import platform
 import time
+from collections import deque
 
 SYSTEM_CACHE = {}
 LAST_UPDATED = 0
 
+# --- History buffers for prediction (last 60 readings = 60 seconds) ---
+CPU_HISTORY = deque(maxlen=60)
+MEMORY_HISTORY = deque(maxlen=60)
+
 # --- Pre-initialize all process cpu_percent calls at startup ---
-# First call to cpu_percent() always returns 0.0 (it needs two measurements).
-# By calling it once here with interval=None, we prime all processes so the
-# background thread gets real values from the very first update.
 def _prime_cpu_measurements():
     for proc in psutil.process_iter(['pid']):
         try:
@@ -30,9 +32,6 @@ def get_os_info():
     }
 
 def get_cpu_info():
-    # interval=None is NON-BLOCKING — returns value since last call.
-    # The background thread calls this every 1s, so the measurement window
-    # is naturally 1 second without ever sleeping here.
     return {
         "cpu_percent": round(psutil.cpu_percent(interval=None), 1),
         "cpu_cores": psutil.cpu_count(logical=True),
@@ -76,30 +75,124 @@ def get_network_info():
 
 def get_processes(limit=10):
     processes = []
-
     for proc in psutil.process_iter(['pid', 'name', 'status']):
         try:
-            # interval=None is instant — no blocking at all.
             cpu = proc.cpu_percent(interval=None)
             mem_info = proc.memory_info()
             mem_percent = proc.memory_percent()
-
             processes.append({
                 "pid": proc.pid,
                 "name": proc.name(),
                 "status": proc.status(),
-                # Divide by cpu_count so value = % of total CPU capacity
                 "cpu_percent": round(cpu / psutil.cpu_count(logical=True), 2),
                 "memory_percent": round(mem_percent, 2),
-                # Memory in MB for per-process display (GB is too small)
                 "memory_mb": round(mem_info.rss / (1024 ** 2), 1)
             })
-
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
 
     processes.sort(key=lambda x: (x["cpu_percent"], x["memory_percent"]), reverse=True)
     return processes[:limit]
+
+
+# --- AI Prediction Module (Moving Average + Trend) ---
+
+def _moving_average(history, window=10):
+    """Simple moving average over last `window` readings."""
+    if len(history) == 0:
+        return None
+    data = list(history)[-window:]
+    return round(sum(data) / len(data), 1)
+
+def _predict_next(history, steps_ahead=10):
+    """
+    Predicts value `steps_ahead` seconds into the future.
+    Uses linear trend over last 20 readings on top of moving average.
+    
+    How it works:
+    - Takes last 20 CPU/memory readings
+    - Calculates the average rate of change per second (trend)
+    - Projects that trend forward by `steps_ahead` seconds
+    - Clamps result between 0 and 100
+    """
+    if len(history) < 5:
+        # Not enough data yet — return current average
+        return _moving_average(history)
+
+    data = list(history)[-20:]  # last 20 readings
+
+    # Calculate trend: average change per step
+    changes = [data[i+1] - data[i] for i in range(len(data)-1)]
+    avg_change = sum(changes) / len(changes)
+
+    # Current baseline = moving average of last 10
+    baseline = _moving_average(history, window=10)
+
+    # Project forward
+    predicted = baseline + (avg_change * steps_ahead)
+
+    # Clamp between 0 and 100 (can't have -5% or 110% CPU)
+    predicted = max(0.0, min(100.0, predicted))
+    return round(predicted, 1)
+
+def _get_alert(current, predicted):
+    """
+    Returns an alert level based on current and predicted values.
+    This is the 'intelligent' part — warns before things go critical.
+    """
+    if predicted >= 90 or current >= 90:
+        return "critical"
+    elif predicted >= 75 or current >= 75:
+        return "warning"
+    elif predicted >= 60:
+        return "watch"
+    else:
+        return "normal"
+
+def get_prediction():
+    """
+    Returns AI prediction data for CPU and memory.
+    This is what gets added to every API response.
+    """
+    cpu_current = _moving_average(CPU_HISTORY, window=5)
+    mem_current = _moving_average(MEMORY_HISTORY, window=5)
+
+    cpu_predicted = _predict_next(CPU_HISTORY, steps_ahead=10)
+    mem_predicted = _predict_next(MEMORY_HISTORY, steps_ahead=10)
+
+    return {
+        "cpu": {
+            "current_avg": cpu_current,
+            "predicted_10s": cpu_predicted,
+            "trend": _get_trend_label(CPU_HISTORY),
+            "alert": _get_alert(cpu_current or 0, cpu_predicted or 0)
+        },
+        "memory": {
+            "current_avg": mem_current,
+            "predicted_10s": mem_predicted,
+            "trend": _get_trend_label(MEMORY_HISTORY),
+            "alert": _get_alert(mem_current or 0, mem_predicted or 0)
+        },
+        "data_points_collected": len(CPU_HISTORY),
+        "prediction_ready": len(CPU_HISTORY) >= 5
+    }
+
+def _get_trend_label(history):
+    """Returns 'rising', 'falling', or 'stable' based on recent trend."""
+    if len(history) < 5:
+        return "collecting"
+    data = list(history)[-10:]
+    changes = [data[i+1] - data[i] for i in range(len(data)-1)]
+    avg_change = sum(changes) / len(changes)
+    if avg_change > 1.5:
+        return "rising"
+    elif avg_change < -1.5:
+        return "falling"
+    else:
+        return "stable"
+
+
+# --- Main stats aggregator ---
 
 def get_system_stats():
     os_type = detect_os()
@@ -109,7 +202,8 @@ def get_system_stats():
         "memory": get_memory_info(),
         "disk": get_disk_info(),
         "network": get_network_info(),
-        "processes": get_processes()
+        "processes": get_processes(),
+        "prediction": get_prediction()
     }
     if os_type == "Linux":
         load = psutil.getloadavg()
@@ -122,6 +216,14 @@ def get_system_stats():
 
 def update_system_stats():
     global SYSTEM_CACHE, LAST_UPDATED
+
+    # Collect current readings and push into history buffers
+    cpu_now = psutil.cpu_percent(interval=None)
+    mem_now = psutil.virtual_memory().percent
+
+    CPU_HISTORY.append(cpu_now)
+    MEMORY_HISTORY.append(mem_now)
+
     SYSTEM_CACHE = get_system_stats()
     LAST_UPDATED = time.time()
 
